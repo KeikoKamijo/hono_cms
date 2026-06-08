@@ -1,38 +1,26 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
+import { createSelectSchema, createInsertSchema } from "drizzle-zod";
 import { db, collection } from "../db";
 import { eq, sql } from "drizzle-orm";
+import { IdParam, DeletedId, auditCreate, auditTouch, notFound } from "./resource";
 
 // data(JSONB) は title 必須、その他の任意キーも許可（zod v4 は looseObject）
+// $type は TS のみで Zod に推論できないため、JSONB の中身はここで手書きして差し込む。
 const CollectionData = z
   .looseObject({ title: z.string() })
   .openapi("CollectionData");
 
-const CreateCollection = z
-  .object({ data: CollectionData })
-  .openapi("CreateCollection");
-
-
-const UpsertRow = z
-  .object({
-    id: z.number().int().optional(),
-    data: CollectionData,
-  })
-  .openapi("UpsertRow");
-
+const Collection = createSelectSchema(collection, { data: CollectionData }).openapi("Collection");
+const collectionInsert = createInsertSchema(collection, { data: CollectionData });
+const collectionBody = collectionInsert.pick({ data: true, status: true });
+const CreateCollection = collectionBody.openapi("CreateCollection");
+const UpdateCollection = collectionBody.openapi("UpdateCollection"); // immutable 列なし
+const CollectionList = z.array(Collection);
+const NotFound = notFound("Collection");
+const UpsertRow = collectionInsert.pick({ id: true, data: true, status: true }).openapi("UpsertRow");
 const BulkUpsert = z
   .object({ items: z.array(UpsertRow) })
   .openapi("BulkUpsert");
-
-const Collection = z
-  .object({
-    id: z.number().int(),
-    data: CollectionData,
-    title: z.string().nullable(), // 生成カラム
-  })
-  .openapi("Collection");
-
-const IdParam = z.object({ id: z.coerce.number().int() });
-const NotFound = z.object({ message: z.string() }).openapi("NotFound");
 
 export const collectionRoutes = new OpenAPIHono();
 
@@ -54,7 +42,10 @@ const createCollectionRoute = createRoute({
 
 collectionRoutes.openapi(createCollectionRoute, async (c) => {
   const { data } = c.req.valid("json");
-  const [row] = await db.insert(collection).values({ data }).returning();
+  const [row] = await db
+    .insert(collection)
+    .values({ data, ...auditCreate() })
+    .returning();
   return c.json(row, 201);
 });
 
@@ -65,7 +56,7 @@ const listCollectionsRoute = createRoute({
   path: "/collections",
   responses: {
     200: {
-      content: { "application/json": { schema: z.array(Collection) } },
+      content: { "application/json": { schema: CollectionList } },
       description: "collection 一覧",
     },
   },
@@ -98,7 +89,7 @@ const updateCollectionRoute = createRoute({
   path: "/collections/{id}",
   request: {
     params: IdParam,
-    body: { content: { "application/json": { schema: CreateCollection } } },
+    body: { content: { "application/json": { schema: UpdateCollection } } },
   },
   responses: {
     200: { content: { "application/json": { schema: Collection } }, description: "更新後の collection" },
@@ -110,7 +101,7 @@ collectionRoutes.openapi(updateCollectionRoute, async (c) => {
   const { data } = c.req.valid("json");
   const [row] = await db
     .update(collection)
-    .set({ data })
+    .set({ data, ...auditTouch() })
     .where(eq(collection.id, id))
     .returning();
   if (!row) return c.json({ message: "not found" }, 404);
@@ -126,7 +117,7 @@ const bulkUpsertRoute = createRoute({
   },
   responses: {
     200: {
-      content: { "application/json": { schema: z.array(Collection) } },
+      content: { "application/json": { schema: CollectionList } },
       description: "upsert された collection 一覧",
     },
   },
@@ -135,10 +126,10 @@ collectionRoutes.openapi(bulkUpsertRoute, async (c) => {
   const { items } = c.req.valid("json");
   const rows = await db
     .insert(collection)
-    .values(items)
+    .values(items.map((it) => ({ ...it, ...auditCreate() })))
     .onConflictDoUpdate({
       target: collection.id,
-      set: { data: sql`excluded.data` },
+      set: { data: sql`excluded.data`, ...auditTouch() },
     })
     .returning();
   return c.json(rows, 200);
@@ -151,7 +142,7 @@ const deleteCollectionRoute = createRoute({
   request: { params: IdParam },
   responses: {
     200: {
-      content: { "application/json": { schema: z.object({ id: z.number().int() }) } },
+      content: { "application/json": { schema: DeletedId } },
       description: "削除した id",
     },
     404: { content: { "application/json": { schema: NotFound } }, description: "not found" },

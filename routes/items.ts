@@ -1,30 +1,16 @@
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
+import { createSelectSchema, createInsertSchema } from "drizzle-zod";
 import { eq } from "drizzle-orm";
 import { db, item } from "../db";
+import { IdParam, DeletedId, auditCreate, auditTouch, notFound } from "./resource";
 
 const ItemPayload = z.record(z.string(), z.unknown());
-
-const CreateItem = z
-  .object({
-    collectionId: z.number().int(),
-    payload: ItemPayload.nullable().optional(),
-  })
-  .openapi("CreateItem");
-
-const UpdateItem = z
-  .object({ payload: ItemPayload.nullable() })
-  .openapi("UpdateItem");
-
-const Item = z
-  .object({
-    id: z.number().int(),
-    collectionId: z.number().int(),
-    payload: ItemPayload.nullable(),
-  })
-  .openapi("Item");
-
-const IdParam = z.object({ id: z.coerce.number().int() });
-const NotFound = z.object({ message: z.string() }).openapi("ItemNotFound");
+const Item = createSelectSchema(item, { payload: ItemPayload.nullable() }).openapi("Item");
+const itemInsert = createInsertSchema(item, { payload: ItemPayload.nullish() });
+const CreateItem = itemInsert.pick({ collectionId: true, payload: true, status: true }).openapi("CreateItem");
+const UpdateItem = itemInsert.pick({ payload: true, status: true }).openapi("UpdateItem");
+const ItemList = z.array(Item);
+const NotFound = notFound("Item");
 
 export const itemRoutes = new OpenAPIHono();
 
@@ -41,7 +27,7 @@ itemRoutes.openapi(createItemRoute, async (c) => {
   const { collectionId, payload } = c.req.valid("json");
   const [row] = await db
     .insert(item)
-    .values({ collectionId, payload: payload ?? null })
+    .values({ collectionId, payload: payload ?? null, ...auditCreate() })
     .returning();
   return c.json(row, 201);
 });
@@ -51,7 +37,7 @@ const listItemsRoute = createRoute({
   method: "get",
   path: "/items",
   responses: {
-    200: { content: { "application/json": { schema: z.array(Item) } }, description: "item 一覧" },
+    200: { content: { "application/json": { schema: ItemList } }, description: "item 一覧" },
   },
 });
 itemRoutes.openapi(listItemsRoute, async (c) => {
@@ -94,7 +80,7 @@ itemRoutes.openapi(updateItemRoute, async (c) => {
   const { payload } = c.req.valid("json");
   const [row] = await db
     .update(item)
-    .set({ payload })
+    .set({ payload, ...auditTouch() })
     .where(eq(item.id, id))
     .returning();
   if (!row) return c.json({ message: "not found" }, 404);
@@ -108,7 +94,7 @@ const deleteItemRoute = createRoute({
   request: { params: IdParam },
   responses: {
     200: {
-      content: { "application/json": { schema: z.object({ id: z.number().int() }) } },
+      content: { "application/json": { schema: DeletedId } },
       description: "削除した id",
     },
     404: { content: { "application/json": { schema: NotFound } }, description: "not found" },
