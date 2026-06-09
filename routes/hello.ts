@@ -1,52 +1,28 @@
-import {createRoute, OpenAPIHono, z} from "@hono/zod-openapi";
+import { describeRoute, validator } from "hono-openapi";
+import { z } from "zod";
+import { createRouter } from "./core";
+import { jsonResponse } from "./openapi";
 
-const HelloRequest = z
-  .object({ name: z.string() })
-  .openapi("HelloRequest");
+const HelloRequest = z.object({ name: z.string() });
+const HelloResponse = z.object({ message: z.string() });
 
+export const helloRoutes = createRouter();
 
-const HelloResponse = z
-    .object({message: z.string()})
-    .openapi("HelloResponse");
+helloRoutes.get(
+  "/hello",
+  describeRoute({ description: "hello world", responses: { 200: jsonResponse(HelloResponse, "hello world") } }),
+  (c) => c.json({ message: "hello world" }, 200),
+);
 
-
-export const helloRoutes = new OpenAPIHono();
-
-const getHelloRoute = createRoute({
-  method: "get",
-  path: "/hello",
-  responses: {
-    200: {
-      content: { "application/json": { schema: HelloResponse } },
-      description: "hello world",
-    },
+helloRoutes.post(
+  "/hello",
+  describeRoute({
+    description: "name を受け取って挨拶を返す",
+    responses: { 200: jsonResponse(HelloResponse, "挨拶") },
+  }),
+  validator("json", HelloRequest),
+  (c) => {
+    const { name } = c.req.valid("json");
+    return c.json({ message: `hello ${name}!` }, 200);
   },
-});
-
-
-helloRoutes.openapi(getHelloRoute, (c) => {
-    return c.json({message: "hello world"}, 200)
-})
-
-
-
-const postHelloRoute = createRoute({
-    method: "post",
-    path: "/hello",
-    request: {
-        body: {
-            content: {"application/json": {schema: HelloRequest}},
-        },
-    },
-    responses:{
-    200: {
-      content: { "application/json": { schema: HelloResponse } },
-      description: "name を受け取って挨拶を返す",
-    },
-  },
-})
-
-helloRoutes.openapi(postHelloRoute, (c) => {
-  const { name } = c.req.valid("json");
-  return c.json({ message: `hello ${name}!` }, 200);
-});
+);

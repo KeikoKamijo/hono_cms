@@ -1,6 +1,7 @@
-import { db, collection } from "./db";
+import { db } from "./db";
+import { collection } from "./db/schema";
 import { sql } from "drizzle-orm";
-import { auditCreate, auditTouch } from "./routes/resource";
+import { auditCreate, auditTouch } from "./db/audit";
 
 // 事前に1件入れて id を固定で持っておく想定。まず素の挙動を見る。
 const result = await db
